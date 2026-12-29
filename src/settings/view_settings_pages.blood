@@ -335,6 +335,38 @@ priv fn render_settings_page_view(mut vs: LauncherViewState, page: SettingsPage,
             },
             toast, full_clip,
         )
+        SettingsPage.FileIncludeFolders { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
+            IgnoredPageCopy {
+                title: "Included Folders",
+                symbol: "folder.badge.plus",
+                empty_status: "Home folder only",
+                empty_headline: "No extra included folders",
+                one_status: "1 folder added to indexing",
+                many_noun: "folders",
+                many_suffix: "added to indexing",
+                empty_hint: "Add folders outside home or skipped by default (like ~/Pictures)",
+                placeholder: "~/Pictures, /Volumes/Work, ~/.config/switchblade",
+                tip: "Absolute path or ~/... (more specific rules win over exclusions).",
+            },
+            toast, full_clip,
+        )
+        SettingsPage.FileExcludeFolders { draft, note, items, scroll, undo, caret, anchor } => render_settings_ignored_page(
+            mut vs, draft, caret, anchor, note, items, scroll, undo.len() > 0,
+            IgnoredPageCopy {
+                title: "Excluded Folders",
+                symbol: "folder.badge.minus",
+                empty_status: "No folders excluded yet",
+                empty_headline: "No excluded folders",
+                one_status: "1 folder excluded from indexing",
+                many_noun: "folders",
+                many_suffix: "excluded from indexing",
+                empty_hint: "Folders you add here and everything inside them are skipped",
+                placeholder: "~/OrbStack, ~/Downloads/Archive, /path/to/folder",
+                tip: "Absolute path or ~/... (skipped during indexing and search).",
+            },
+            toast, full_clip,
+        )
         SettingsPage.OpenCodeUrl { editor } => render_settings_oc_url_page(mut vs, editor, toast, full_clip)
         SettingsPage.AiModel { editor } => render_settings_ai_model_page(mut vs, editor, toast, full_clip)
         SettingsPage.OpenCodePassword { draft, has_existing, note } => render_settings_password_page(mut vs, draft, has_existing, note, toast, full_clip)

@@ -159,12 +159,13 @@ test "apply_delta_tsv routes upserts across multiple roots and rejects siblings"
 
         let idx = SearchIndex.from_entries([])
         let roots: Vec<str> = ["$base/Documents", "$base/Pictures"]
-        let (c1, f1) = SearchIndex.apply_delta_tsv(
+        let (c1, f1) = SearchIndex.apply_delta_tsv_filtered(
             mut idx,
             "U\t$base/Documents/a.txt\nU\t$base/Pictures/b.png\nU\t$base/Other/c.txt\n",
             base,
             roots,
             7,
+            FileIgnoreFilter {},
         )
         assert c1 && !f1
         assert idx.paths.contains("$base/Documents/a.txt")
@@ -173,12 +174,13 @@ test "apply_delta_tsv routes upserts across multiple roots and rejects siblings"
 
         // When both a parent and an excluded child root are given, the longest matching root wins.
         let idx2 = SearchIndex.from_entries([])
-        let (c2, f2) = SearchIndex.apply_delta_tsv(
+        let (c2, f2) = SearchIndex.apply_delta_tsv_filtered(
             mut idx2,
             "U\t$base/Pictures/b.png\n",
             base,
             [base.clone(), "$base/Pictures"],
             7,
+            FileIgnoreFilter {},
         )
         assert c2 && !f2
         assert idx2.paths.contains("$base/Pictures/b.png")

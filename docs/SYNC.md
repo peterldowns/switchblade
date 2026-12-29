@@ -90,6 +90,8 @@ settings to follow you, but read the diff before you commit, and know which rows
 | `O` | Custom OpenCode server URL | Often private (a Tailscale host, for example) |
 | `I`, `J` | Clipboard-ignored app identifiers and text patterns | Machine-specific |
 | `FG` | File-search ignore glob patterns (separate from Clipboard `J` rows) | Yes (unless anchored to an absolute path) |
+| `FI` | Explicitly included file-indexing folders (additive alongside `$HOME`; supports `~/...`) | Partly — `~/...` is portable, absolute paths differ per machine |
+| `FE` | Explicitly excluded file-indexing folders (recursive; supports `~/...`) | Partly — `~/...` is portable, absolute paths differ per machine |
 
 Notes:
 

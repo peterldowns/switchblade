@@ -238,3 +238,104 @@ test "File Ignore Patterns: adds, prunes cached rows, removes with idx_stale, un
         }
     }
 }
+
+test "Included and Excluded Folders: validate paths, prune cached rows, persist FI/FE, remove with idx_stale, and undo with Cmd+Z" {
+    provide { std.sys.Host, AppTest } {
+        provide { switchblade_host.DesktopHost, Store.Live } {
+            let tmp = "${std.sys.temp_dir()}/sb-index-folders-undo-${std.sys.Process.pid()}"
+            let _ = std.sys.Fs.remove_tree(tmp) ?? ()
+            defer { let _ = std.sys.Fs.remove_tree(tmp) ?? () }
+            let home = resolve_store_home("/Users/demo", tmp)
+            let host = HostHandle { raw: 0 }
+            let vs = LauncherViewState.new()
+            let st = tabs_state(Platform.MacOS)
+            st.home = home.clone()
+            st.rt.user_home = "/Users/demo"
+            st.demo = false
+            st.rows = [
+                DisplayRow { kind: DisplayRowKind.Entry, title: "vm.img", subtitle: "", kind_label: "File", copy_text: "/Users/demo/OrbStack/vm.img", uri_key: "file:/Users/demo/OrbStack/vm.img" },
+                DisplayRow { kind: DisplayRowKind.Entry, title: "notes.pdf", subtitle: "", kind_label: "Document", copy_text: "/Users/demo/Documents/notes.pdf", uri_key: "file:/Users/demo/Documents/notes.pdf" },
+            ]
+
+            // Included Folders: rejects bare relative path, accepts ~/... and absolute path, marks idx_stale.
+            app_open_file_include_folders_page(mut st)
+            iu_add(mut st, mut vs, host, "relative/path", 100)
+            assert st.overrides.index_include_folders.len() == 0
+            app_open_file_include_folders_page(mut st)
+            st.rt.idx_stale = false
+            iu_add(mut st, mut vs, host, "~/Pictures/", 110)
+            iu_add(mut st, mut vs, host, "/Volumes/Work", 120)
+            assert st.overrides.index_include_folders == ["~/Pictures", "/Volumes/Work"]
+            assert st.rt.idx_stale
+            assert settings_snapshot(st).file_include_folders_n == 2
+            assert load_override_store(home).index_include_folders == ["~/Pictures", "/Volumes/Work"]
+            let snap_in = tabs_snapshot(mut vs, st)
+            assert snap_in.audit_warnings.len() == 0 && tabs_has_ref(snap_in, "settings:ignored:remove:1")
+
+            st.rt.idx_stale = false
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 130)
+            assert st.overrides.index_include_folders == ["~/Pictures"] && st.rt.idx_stale
+            app_handle_key(mut st, mut vs, host, 'z', MOD_CMD, 140)
+            assert st.overrides.index_include_folders == ["~/Pictures", "/Volumes/Work"]
+            assert load_override_store(home).index_include_folders == ["~/Pictures", "/Volumes/Work"]
+
+            // Excluded Folders: adds ~/OrbStack, prunes cached row immediately, persists FE, removes and undoes.
+            app_open_file_exclude_folders_page(mut st)
+            st.rt.idx_stale = false
+            iu_add(mut st, mut vs, host, "~/OrbStack/", 150)
+            assert st.overrides.index_exclude_folders == ["~/OrbStack"]
+            assert st.rt.idx_stale
+            assert settings_snapshot(st).file_exclude_folders_n == 1
+            assert st.rows.len() == 1 && st.rows[0].title == "notes.pdf"
+            assert load_override_store(home).index_exclude_folders == ["~/OrbStack"]
+            let snap_ex = tabs_snapshot(mut vs, st)
+            assert snap_ex.audit_warnings.len() == 0 && tabs_has_ref(snap_ex, "settings:ignored:remove:0")
+
+            st.rt.idx_stale = false
+            app_handle_key(mut st, mut vs, host, KEY_BACKSPACE, 0, 160)
+            assert st.overrides.index_exclude_folders.len() == 0 && st.rt.idx_stale
+            app_handle_key(mut st, mut vs, host, 'z', MOD_CMD, 170)
+            assert st.overrides.index_exclude_folders == ["~/OrbStack"]
+            assert load_override_store(home).index_exclude_folders == ["~/OrbStack"]
+        }
+    }
+}
+
+test "Settings Search tab navigates into Included and Excluded Folders, removes rows by clicking x, and returns on Escape" {
+    provide { std.sys.Host, AppTest } {
+        let host = HostHandle { raw: 0 }
+        let vs = LauncherViewState.new()
+        let st = tabs_state(Platform.MacOS)
+        st.rt.user_home = "/Users/demo"
+        app_settings_set_tab(mut st, mut vs, host, SettingsSection.Search)
+
+        let rows = settings_state_rows(st)
+        let inc_ix: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.FileIncludeFolders { break i } } else { 99 }
+        let exc_ix: u64 = for i: u64 in 0..rows.len() { if rows[i] == SettingRow.FileExcludeFolders { break i } } else { 99 }
+        assert inc_ix < rows.len() && exc_ix == inc_ix + 1
+
+        // Open Included Folders via Return, add two folders, click the first row's remove mark, then Esc back.
+        st.selected = inc_ix
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 100)
+        assert st.panel.settings.page is SettingsPage.FileIncludeFolders { .. }
+        iu_add(mut st, mut vs, host, "~/Pictures", 110)
+        iu_add(mut st, mut vs, host, "/Volumes/Work", 120)
+        assert st.overrides.index_include_folders == ["~/Pictures", "/Volumes/Work"]
+        let rm0 = settings_ignored_remove_rect(0)
+        app_settings_click(mut st, mut vs, host, rm0.x + rm0.w * 0.5, rm0.y + rm0.h * 0.5, 0, 130)
+        assert st.overrides.index_include_folders == ["/Volumes/Work"]
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 140)
+        assert !settings_has_page(st) && settings_selected_row(st) == .Some(SettingRow.FileIncludeFolders)
+
+        // Open Excluded Folders via Return, add a folder, click its remove mark, then Esc back.
+        st.selected = exc_ix
+        app_handle_key(mut st, mut vs, host, KEY_RETURN, 0, 150)
+        assert st.panel.settings.page is SettingsPage.FileExcludeFolders { .. }
+        iu_add(mut st, mut vs, host, "~/OrbStack", 160)
+        assert st.overrides.index_exclude_folders == ["~/OrbStack"]
+        app_settings_click(mut st, mut vs, host, rm0.x + rm0.w * 0.5, rm0.y + rm0.h * 0.5, 0, 170)
+        assert st.overrides.index_exclude_folders.len() == 0
+        app_handle_key(mut st, mut vs, host, KEY_ESCAPE, 0, 180)
+        assert !settings_has_page(st) && settings_selected_row(st) == .Some(SettingRow.FileExcludeFolders)
+    }
+}

@@ -196,14 +196,14 @@ test "OverrideStore FG rows default empty, normalize, cap at 64/128, round-trip,
     assert OverrideStore.hide(mut back, "file:/Users/alex/noisy")
     assert OverrideStore.hide(mut back, "app:/Applications/Slack.app")
     assert back.hidden_file_paths == ["/Users/alex/noisy"]
-    assert OverrideStore.is_file_excluded(back, "/Users/alex/noisy/sub/a.md", false, Platform.MacOS)
+    assert OverrideStore.is_file_excluded_in(back, "/Users/alex/noisy/sub/a.md", false, Platform.MacOS, "")
     assert OverrideStore.migrate_legacy_keys(mut back, [("file:/Users/alex/noisy", "file:/Users/alex/quiet")])
     assert back.hidden_file_paths == ["/Users/alex/quiet"]
-    assert !OverrideStore.is_file_excluded(back, "/Users/alex/noisy/sub/a.md", false, Platform.MacOS)
-    assert OverrideStore.is_file_excluded(back, "/Users/alex/quiet/sub/a.md", false, Platform.MacOS)
+    assert !OverrideStore.is_file_excluded_in(back, "/Users/alex/noisy/sub/a.md", false, Platform.MacOS, "")
+    assert OverrideStore.is_file_excluded_in(back, "/Users/alex/quiet/sub/a.md", false, Platform.MacOS, "")
     assert OverrideStore.unhide(mut back, "file:/Users/alex/quiet")
     assert back.hidden_file_paths.len() == 0
-    assert !OverrideStore.is_file_excluded(back, "/Users/alex/quiet/sub/a.md", false, Platform.MacOS)
+    assert !OverrideStore.is_file_excluded_in(back, "/Users/alex/quiet/sub/a.md", false, Platform.MacOS, "")
     assert OverrideStore.hide(mut back, "file:/Users/alex/again")
     assert OverrideStore.unhide_all(mut back) == 2
     assert back.hidden_file_paths.len() == 0
@@ -291,7 +291,7 @@ test "index_files_soa_filtered skips excluded folder subtrees and ignore globs w
         assert OverrideStore.ignore_file_pattern(mut ov, "*.ts")
         assert OverrideStore.ignore_file_pattern(mut ov, "gen/")
         assert OverrideStore.ignore_file_pattern(mut ov, "stage/*")
-        let filter = FileIgnoreFilter.from_overrides(ov, Platform.Linux)
+        let filter = FileIgnoreFilter.from_overrides_for(ov, Platform.Linux, "")
         let idx = index_files_soa_filtered(root, [root.clone()], 7, 40000, WinEnv {}, filter)
 
         assert idx.paths.contains("$root/keep/doc.pdf")
@@ -306,5 +306,219 @@ test "index_files_soa_filtered skips excluded folder subtrees and ignore globs w
         assert !idx.paths.contains("$root/stage/sub")
         // `stage/*` is single-segment, so `stage/sub/deep.pdf` stays indexed, matching query-time.
         assert idx.paths.contains("$root/stage/sub/deep.pdf")
+    }
+}
+test "OverrideStore FI and FE folder rules normalize, validate, cap at 64/512, and round-trip in overrides.tsv" {
+    let o = OverrideStore.new()
+    assert o.index_include_folders.len() == 0 && o.index_exclude_folders.len() == 0
+    assert !OverrideStore.include_index_folder(mut o, "")
+    assert !OverrideStore.include_index_folder(mut o, "   ")
+    assert !OverrideStore.include_index_folder(mut o, "relative/folder")
+    assert !OverrideStore.exclude_index_folder(mut o, "Documents")
+    assert !OverrideStore.exclude_index_folder(mut o, "~other/docs")
+
+    assert OverrideStore.include_index_folder(mut o, "  ~/Pictures/  ")
+    assert !OverrideStore.include_index_folder(mut o, "~/Pictures")
+    assert OverrideStore.include_index_folder(mut o, "/Volumes//Work/")
+    assert OverrideStore.include_index_folder(mut o, "C:\\Projects\\App\\")
+    assert OverrideStore.include_index_folder(mut o, "\\\\server\\share\\docs\\")
+    assert o.index_include_folders == ["~/Pictures", "/Volumes/Work", "C:/Projects/App", "\\\\server\\share\\docs"]
+
+    assert OverrideStore.exclude_index_folder(mut o, "~/OrbStack/")
+    assert !OverrideStore.exclude_index_folder(mut o, "~/OrbStack")
+    assert OverrideStore.exclude_index_folder(mut o, "/Volumes/Work/archive/")
+    assert o.index_exclude_folders == ["~/OrbStack", "/Volumes/Work/archive"]
+
+    let tsv = OverrideStore.encode_tsv(o)
+    assert tsv.contains("FI\t~/Pictures\n") && tsv.contains("FI\t/Volumes/Work\n")
+    assert tsv.contains("FE\t~/OrbStack\n") && tsv.contains("FE\t/Volumes/Work/archive\n")
+    let back = OverrideStore.decode_tsv(tsv)
+    assert back.index_include_folders == o.index_include_folders
+    assert back.index_exclude_folders == o.index_exclude_folders
+
+    assert OverrideStore.uninclude_index_folder(mut back, "~/Pictures/")
+    assert !OverrideStore.uninclude_index_folder(mut back, "~/Pictures")
+    assert OverrideStore.unexclude_index_folder(mut back, "~/OrbStack/")
+    assert !OverrideStore.unexclude_index_folder(mut back, "~/OrbStack")
+
+    // Cap at 64 entries and 512 bytes per folder path.
+    let long_buf = std.bytes.Bytes.with_capacity(514)
+    long_buf.push_byte('/')
+    for _: u64 in 0..512 { long_buf.push_byte('a') }
+    let too_long = bytes_into_str(long_buf)
+    assert !OverrideStore.include_index_folder(mut back, too_long)
+    let full = OverrideStore.new()
+    for i: u64 in 0..64 { assert OverrideStore.exclude_index_folder(mut full, "/tmp/ex-$i") }
+    assert !OverrideStore.exclude_index_folder(mut full, "/tmp/ex-64")
+    assert full.index_exclude_folders.len() == 64
+}
+
+test "index_files_soa_filtered honors explicit include/exclude folders, ~/ expansion, and most-specific-path-wins precedence" {
+    provide { std.sys.Host } {
+        let base = idxt_fixture_root("index-folder-rules")
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let fake_home = "$base/home"
+        let external = "$base/external"
+        idxt_write_files([
+            "$fake_home/Documents/notes.md",
+            "$fake_home/Pictures/vacation.jpg",
+            "$fake_home/Pictures/Private/secret.jpg",
+            "$fake_home/.config/switchblade/quicklinks.tsv",
+            "$fake_home/OrbStack/vm.img",
+            "$fake_home/code/other/skip.rs",
+            "$fake_home/code/important/keep.rs",
+            "$fake_home/code/important/skip.tmp",
+            "$fake_home/tied/hidden.txt",
+            "$external/book.pdf",
+            "$external/archive/old.pdf",
+        ])
+
+        let ov = OverrideStore.new()
+        // Include folders outside home, behind hardcoded skips (Pictures, .config), and nested under an excluded folder.
+        assert OverrideStore.include_index_folder(mut ov, "~/Pictures")
+        assert OverrideStore.include_index_folder(mut ov, "~/.config/switchblade")
+        assert OverrideStore.include_index_folder(mut ov, "~/code/important")
+        assert OverrideStore.include_index_folder(mut ov, "~/tied")
+        assert OverrideStore.include_index_folder(mut ov, external)
+        // Exclude folders via ~/ and absolute paths, including nested under included folders and an exact tie.
+        assert OverrideStore.exclude_index_folder(mut ov, "~/OrbStack")
+        assert OverrideStore.exclude_index_folder(mut ov, "~/code")
+        assert OverrideStore.exclude_index_folder(mut ov, "~/Pictures/Private")
+        assert OverrideStore.exclude_index_folder(mut ov, "~/tied")
+        assert OverrideStore.exclude_index_folder(mut ov, "$external/archive")
+        // File ignore globs still apply inside explicitly included folders.
+        assert OverrideStore.ignore_file_pattern(mut ov, "*.tmp")
+
+        let filter = FileIgnoreFilter.from_overrides_for(ov, Platform.MacOS, fake_home)
+        let idx = index_files_soa_filtered(fake_home, [], 7, 40000, WinEnv {}, filter)
+
+        // Default home file stays indexed.
+        assert idx.paths.contains("$fake_home/Documents/notes.md")
+        // Excluded home subfolder is skipped.
+        assert !idx.paths.contains("$fake_home/OrbStack")
+        assert !idx.paths.contains("$fake_home/OrbStack/vm.img")
+        // Explicitly included Pictures (normally hardcoded-skipped) is indexed, except excluded Pictures/Private.
+        assert idx.paths.contains("$fake_home/Pictures")
+        assert idx.paths.contains("$fake_home/Pictures/vacation.jpg")
+        assert !idx.paths.contains("$fake_home/Pictures/Private")
+        assert !idx.paths.contains("$fake_home/Pictures/Private/secret.jpg")
+        // Explicitly included dotdir child ~/.config/switchblade is indexed.
+        assert idx.paths.contains("$fake_home/.config/switchblade/quicklinks.tsv")
+        // More specific include ~/code/important overrides ~/code exclude, while *.tmp glob still excludes.
+        assert !idx.paths.contains("$fake_home/code/other/skip.rs")
+        assert idx.paths.contains("$fake_home/code/important/keep.rs")
+        assert !idx.paths.contains("$fake_home/code/important/skip.tmp")
+        // Exact tie (~/tied in both FI and FE): exclude wins.
+        assert !idx.paths.contains("$fake_home/tied")
+        assert !idx.paths.contains("$fake_home/tied/hidden.txt")
+        // External folder outside home is indexed, except excluded child archive/.
+        assert idx.paths.contains(external)
+        assert idx.paths.contains("$external/book.pdf")
+        assert !idx.paths.contains("$external/archive")
+        assert !idx.paths.contains("$external/archive/old.pdf")
+
+        // Query-time Root/Files search with ctx.home honors ~/ rules and precedence identically.
+        let ctx = RootQueryContext { now_s: 1000, platform: Platform.MacOS, home: fake_home.clone(), limit: 20 }
+        let keep_rows = build_root_rows(CatalogIndex.new(), idx, [], [], [], [], [], [], UsageStore.new(), ov, "keep", SearchScope.Files, ctx)
+        assert fi_has_uri(keep_rows, "file:$fake_home/code/important/keep.rs")
+        let pic_rows = build_root_rows(CatalogIndex.new(), idx, [], [], [], [], [], [], UsageStore.new(), ov, "vacation", SearchScope.Files, ctx)
+        assert fi_has_uri(pic_rows, "file:$fake_home/Pictures/vacation.jpg")
+        let ext_rows = build_root_rows(CatalogIndex.new(), idx, [], [], [], [], [], [], UsageStore.new(), ov, "book", SearchScope.Files, ctx)
+        assert fi_has_uri(ext_rows, "file:$external/book.pdf")
+
+        // Live watcher delta routing: upserts inside explicitly included Pictures/ and external/ work,
+        // while upserts inside excluded OrbStack/ or Pictures/Private/ are rejected.
+        idxt_write_files([
+            "$fake_home/Pictures/fresh.jpg",
+            "$fake_home/Pictures/Private/nope.jpg",
+            "$fake_home/OrbStack/nope.img",
+            "$external/fresh.pdf",
+        ])
+        let delta = "U\t$fake_home/Pictures/fresh.jpg\nU\t$fake_home/Pictures/Private/nope.jpg\nU\t$fake_home/OrbStack/nope.img\nU\t$external/fresh.pdf\n"
+        let (changed, full) = SearchIndex.apply_delta_tsv_filtered(mut idx, delta, fake_home, [], 7, filter)
+        assert changed && !full
+        assert idx.paths.contains("$fake_home/Pictures/fresh.jpg")
+        assert idx.paths.contains("$external/fresh.pdf")
+        assert !idx.paths.contains("$fake_home/Pictures/Private/nope.jpg")
+        assert !idx.paths.contains("$fake_home/OrbStack/nope.img")
+    }
+}
+
+test "FI/FE folder rules honor platform case sensitivity, segment boundaries, Windows/UNC paths, home-wide exclusion, entry cap, and watch roots" {
+    // Platform case sensitivity and strict segment boundaries for ~/ and absolute paths.
+    let ov = OverrideStore.new()
+    assert OverrideStore.exclude_index_folder(mut ov, "~/Code")
+    assert OverrideStore.include_index_folder(mut ov, "~/Code/Keep")
+    // Linux: exact case.
+    assert OverrideStore.is_file_excluded_in(ov, "/home/u/Code/a.rs", false, Platform.Linux, "/home/u")
+    assert !OverrideStore.is_file_excluded_in(ov, "/home/u/code/a.rs", false, Platform.Linux, "/home/u")
+    assert !OverrideStore.is_file_excluded_in(ov, "/home/u/Code/Keep/b.rs", false, Platform.Linux, "/home/u")
+    assert !OverrideStore.is_file_excluded_in(ov, "/home/u/Code-2/c.rs", false, Platform.Linux, "/home/u")
+    // macOS: case-insensitive.
+    assert OverrideStore.is_file_excluded_in(ov, "/Users/u/code/a.rs", false, Platform.MacOS, "/Users/u")
+    assert !OverrideStore.is_file_excluded_in(ov, "/Users/u/code/keep/b.rs", false, Platform.MacOS, "/Users/u")
+    assert !OverrideStore.is_file_excluded_in(ov, "/Users/u/code2/c.rs", false, Platform.MacOS, "/Users/u")
+    // Windows drive and UNC paths with mixed separators and case.
+    let win_ov = OverrideStore.new()
+    assert OverrideStore.exclude_index_folder(mut win_ov, "C:\\Users\\u\\Work")
+    assert OverrideStore.include_index_folder(mut win_ov, "c:/users/u/work/keep")
+    assert OverrideStore.exclude_index_folder(mut win_ov, "\\\\fileserver\\share\\private")
+    assert OverrideStore.is_file_excluded_in(win_ov, "C:\\Users\\u\\WORK\\drop.txt", false, Platform.Windows, "C:\\Users\\u")
+    assert !OverrideStore.is_file_excluded_in(win_ov, "C:\\Users\\u\\Work\\Keep\\ok.txt", false, Platform.Windows, "C:\\Users\\u")
+    assert !OverrideStore.is_file_excluded_in(win_ov, "C:\\Users\\u\\Work2\\ok.txt", false, Platform.Windows, "C:\\Users\\u")
+    assert OverrideStore.is_file_excluded_in(win_ov, "\\\\FILESERVER\\share\\Private\\secret.docx", false, Platform.Windows, "C:\\Users\\u")
+    assert !OverrideStore.is_file_excluded_in(win_ov, "\\\\fileserver\\share\\public\\ok.docx", false, Platform.Windows, "C:\\Users\\u")
+
+    // Watch-root resolution deduplicates covered home children while keeping uncovered/excluded/external ones.
+    let w_ov = OverrideStore.new()
+    assert OverrideStore.include_index_folder(mut w_ov, "~/Documents/Work")
+    assert OverrideStore.include_index_folder(mut w_ov, "~/Pictures")
+    assert OverrideStore.include_index_folder(mut w_ov, "~/.config/switchblade")
+    assert OverrideStore.include_index_folder(mut w_ov, "~/code/important")
+    assert OverrideStore.include_index_folder(mut w_ov, "/Volumes/Archive")
+    assert OverrideStore.exclude_index_folder(mut w_ov, "~/code")
+    let w_filter = FileIgnoreFilter.from_overrides_for(w_ov, Platform.MacOS, "/Users/demo")
+    let w_roots = idx_effective_watch_roots("/Users/demo", [], w_filter)
+    assert w_roots == ["/Users/demo", "/Users/demo/Pictures", "/Users/demo/.config/switchblade", "/Users/demo/code/important", "/Volumes/Archive"]
+
+    // Home-wide exclusion (`FE: ~`) with explicit include (`FI: ~/Documents`) skips the rest of home
+    // while still indexing `~/Documents`, and excluded folders never waste entry-cap slots.
+    provide { std.sys.Host } {
+        let base = idxt_fixture_root("index-folder-cap")
+        defer { let _ = std.sys.Fs.remove_tree(base) ?? () }
+        let fake_home = "$base/home"
+        let external = "$base/ext"
+        let files: Vec<str> = [
+            "$fake_home/Documents/keep.md",
+            "$fake_home/Other/drop.md",
+            "$external/priority.pdf",
+        ]
+        for i: u64 in 0..20 {
+            files.push("$fake_home/HugeExcluded/noise-$i.txt")
+        }
+        idxt_write_files(files)
+
+        // Exclude `~`, explicitly include `~/Documents` and external folder.
+        let home_ex = OverrideStore.new()
+        assert OverrideStore.exclude_index_folder(mut home_ex, "~")
+        assert OverrideStore.include_index_folder(mut home_ex, "~/Documents")
+        assert OverrideStore.include_index_folder(mut home_ex, external)
+        let f1 = FileIgnoreFilter.from_overrides_for(home_ex, Platform.MacOS, fake_home)
+        let idx1 = index_files_soa_filtered(fake_home, [], 7, 100, WinEnv {}, f1)
+        assert idx1.paths.contains("$fake_home/Documents/keep.md")
+        assert idx1.paths.contains("$external/priority.pdf")
+        assert !idx1.paths.contains("$fake_home/Other/drop.md")
+        assert !idx1.paths.contains("$fake_home/HugeExcluded/noise-0.txt")
+
+        // Tight entry cap: excluded 20-file subtree must not crowd out kept files or explicit includes.
+        let cap_ov = OverrideStore.new()
+        assert OverrideStore.exclude_index_folder(mut cap_ov, "~/HugeExcluded")
+        assert OverrideStore.include_index_folder(mut cap_ov, external)
+        let f2 = FileIgnoreFilter.from_overrides_for(cap_ov, Platform.MacOS, fake_home)
+        let idx2 = index_files_soa_filtered(fake_home, [], 7, 10, WinEnv {}, f2)
+        assert idx2.paths.contains("$fake_home/Documents/keep.md")
+        assert idx2.paths.contains("$external/priority.pdf")
+        assert !idx2.paths.contains("$fake_home/HugeExcluded")
+        assert !idx2.paths.contains("$fake_home/HugeExcluded/noise-0.txt")
     }
 }

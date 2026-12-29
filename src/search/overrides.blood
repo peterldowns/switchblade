@@ -169,6 +169,10 @@ pub struct OverrideStore {
     pub ignored_patterns: Vec<str> = []
     /// User-defined glob patterns excluded from file search (`FG\t` rows), separate from clipboard.
     pub file_ignore_patterns: Vec<str> = []
+    /// Folders explicitly included in file indexing (`FI\t` rows), additive alongside `$HOME`.
+    pub index_include_folders: Vec<str> = []
+    /// Folders explicitly excluded from file indexing and search (`FE\t` rows).
+    pub index_exclude_folders: Vec<str> = []
     /// Skip high-confidence API keys, tokens, and private keys while recording (`IS` row only when false).
     pub ignore_secrets: bool = true
     /// Panel startup and Labs flags (`F` = compact panel on open, `L` = spring expand; both default false).

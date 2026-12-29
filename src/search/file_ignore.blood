@@ -4,11 +4,16 @@ namespace switchblade
 
 priv const FILE_IGNORE_PATTERN_MAX_BYTES: u64 = 128
 priv const FILE_IGNORE_PATTERNS_MAX: u64 = 64
+priv const FILE_INDEX_FOLDER_MAX_BYTES: u64 = 512
+priv const FILE_INDEX_FOLDERS_MAX: u64 = 64
 
-/// Snapshot of user file exclusions for background indexing and search filtering.
+/// Snapshot of user file indexing and exclusion rules for background indexing and search filtering.
 pub struct FileIgnoreFilter {
     pub hidden_paths: Vec<str> = []
+    pub excluded_folders: Vec<str> = []
+    pub included_folders: Vec<str> = []
     pub patterns: Vec<str> = []
+    pub home: str = ""
     pub ci: bool = true
 }
 
@@ -19,10 +24,13 @@ priv fn file_ignore_ci(platform: Platform) -> bool {
     !platform.is_linux()
 }
 
-pub fn FileIgnoreFilter.from_overrides(o: OverrideStore, platform: Platform) -> FileIgnoreFilter {
+pub fn FileIgnoreFilter.from_overrides_for(o: OverrideStore, platform: Platform, home: str) -> FileIgnoreFilter {
     FileIgnoreFilter {
         hidden_paths: o.hidden_file_paths.clone(),
+        excluded_folders: o.index_exclude_folders.clone(),
+        included_folders: o.index_include_folders.clone(),
         patterns: o.file_ignore_patterns.clone(),
+        home: home.clone(),
         ci: file_ignore_ci(platform),
     }
 }
@@ -30,20 +38,22 @@ pub fn FileIgnoreFilter.from_overrides(o: OverrideStore, platform: Platform) -> 
 @inline
 @budget(max_heap_allocs: 0)
 pub fn FileIgnoreFilter.is_empty(f: FileIgnoreFilter) -> bool {
-    f.hidden_paths.len() == 0 && f.patterns.len() == 0
+    f.hidden_paths.len() == 0 && f.excluded_folders.len() == 0 && f.patterns.len() == 0
 }
 
 @budget(max_heap_allocs: 0)
 pub fn FileIgnoreFilter.excludes(f: FileIgnoreFilter, path: str, is_dir: bool) -> bool {
-    file_is_excluded(f.hidden_paths, f.patterns, path, is_dir, f.ci)
+    file_is_excluded_with_rules(f.hidden_paths, f.excluded_folders, f.included_folders, f.patterns, path, is_dir, f.home, f.ci)
 }
 
 /// True when directory `path` and every possible descendant under it are excluded, so the
 /// indexer can skip descending into it without diverging from query-time filtering.
+/// Note: if an explicit `included_folders` entry lives inside an excluded ancestor, the indexer
+/// still skips the excluded ancestor here and walks the more-specific included folder directly.
 @budget(max_heap_allocs: 0)
 pub fn FileIgnoreFilter.excludes_dir_subtree(f: FileIgnoreFilter, path: str) -> bool {
-    for ex in f.hidden_paths {
-        if file_path_matches_excluded(path, ex, f.ci) { return true }
+    if file_folder_rules_exclude(f.hidden_paths, f.excluded_folders, f.included_folders, path, f.home, f.ci) {
+        return true
     }
     for pat in f.patterns {
         if file_glob_excludes_subtree(pat, path, f.ci) { return true }
@@ -65,36 +75,155 @@ priv fn file_leading_seps(s: str, len: u64) -> u64 {
     else { 1 }
 }
 
+/// Match `seg_str[s_start..s_end]` against `path[p_start..pl]` segment-by-segment, advancing
+/// `pi` and adding the number of matched non-empty segments. Returns `(matched, next_pi, segs)`.
+@budget(max_heap_allocs: 0)
+priv fn file_match_path_span(path: str, p_start: u64, pl: u64, seg_str: str, s_start: u64, s_end: u64, ci: bool) -> (bool, u64, u64) {
+    let pi = p_start
+    let si = s_start
+    let segs: u64 = 0
+    let in_seg = false
+    while si < s_end {
+        if pi >= pl { return (false, pi, segs) }
+        let pb = path.byte(pi)
+        let sb = seg_str.byte(si)
+        if is_path_sep(pb) && is_path_sep(sb) {
+            in_seg = false
+            while pi < pl && is_path_sep(path.byte(pi)) { pi = pi + 1 }
+            while si < s_end && is_path_sep(seg_str.byte(si)) { si = si + 1 }
+        } else if file_byte_eq(pb, sb, ci) {
+            if !in_seg {
+                segs = segs + 1
+                in_seg = true
+            }
+            pi = pi + 1
+            si = si + 1
+        } else {
+            return (false, pi, segs)
+        }
+    }
+    (true, pi, segs)
+}
+
+/// Specificity depth (`1 + matched_segments`) when `path` equals `folder` or is a strict
+/// descendant inside it on a path-segment boundary, or `0` when it does not match.
+/// Supports leading `~` / `~/...` expanded zero-alloc against `home`.
+@budget(max_heap_allocs: 0)
+priv fn file_path_match_depth_in(path: str, folder: str, home: str, ci: bool) -> u64 {
+    if path.len() == 0 || folder.len() == 0 { return 0 }
+    let pl = path_trimmed_len(path)
+    let fl = path_trimmed_len(folder)
+    if pl == 0 || fl == 0 { return 0 }
+    let is_tilde = folder.byte(0) == '~' && (fl == 1 || is_path_sep(folder.byte(1)))
+    if is_tilde {
+        if home.len() == 0 { return 0 }
+        let hl = path_trimmed_len(home)
+        if hl == 0 { return 0 }
+        let p_lead = file_leading_seps(path, pl)
+        let h_lead = file_leading_seps(home, hl)
+        if p_lead != h_lead { return 0 }
+        let (ok_h, pi_h, segs_h) = file_match_path_span(path, p_lead, pl, home, h_lead, hl, ci)
+        if !ok_h { return 0 }
+        let fi: u64 = 1
+        while fi < fl && is_path_sep(folder.byte(fi)) { fi = fi + 1 }
+        if fi == fl {
+            if pi_h == pl || is_path_sep(home.byte(hl - 1)) || is_path_sep(path.byte(pi_h)) {
+                return 1 + segs_h
+            }
+            return 0
+        }
+        let pi = pi_h
+        if !is_path_sep(home.byte(hl - 1)) {
+            if pi >= pl || !is_path_sep(path.byte(pi)) { return 0 }
+            while pi < pl && is_path_sep(path.byte(pi)) { pi = pi + 1 }
+        }
+        let (ok_f, pi_f, segs_f) = file_match_path_span(path, pi, pl, folder, fi, fl, ci)
+        if !ok_f { return 0 }
+        if pi_f == pl || is_path_sep(path.byte(pi_f)) { return 1 + segs_h + segs_f }
+        return 0
+    }
+    let p_lead = file_leading_seps(path, pl)
+    let f_lead = file_leading_seps(folder, fl)
+    if p_lead != f_lead { return 0 }
+    let (ok, pi, segs) = file_match_path_span(path, p_lead, pl, folder, f_lead, fl, ci)
+    if !ok { return 0 }
+    if pi == pl || is_path_sep(folder.byte(fl - 1)) || is_path_sep(path.byte(pi)) {
+        return 1 + segs
+    }
+    0
+}
+
 /// True when `path` equals `excluded` or is a strict descendant inside it on a path-segment
 /// boundary. Treats `/` and `\` as equivalent, collapses repeated interior separators, and
 /// preserves the distinction between POSIX `/` (1 leading sep) and UNC `\\` (2 leading seps).
 @budget(max_heap_allocs: 0)
 priv fn file_path_matches_excluded(path: str, excluded: str, ci: bool) -> bool {
-    if path.len() == 0 || excluded.len() == 0 { return false }
-    let pl = path_trimmed_len(path)
-    let el = path_trimmed_len(excluded)
-    let p_lead = file_leading_seps(path, pl)
-    let e_lead = file_leading_seps(excluded, el)
-    if p_lead != e_lead { return false }
-    let pi = p_lead
-    let ei = e_lead
-    while ei < el {
-        if pi >= pl { return false }
-        let pb = path.byte(pi)
-        let eb = excluded.byte(ei)
-        if is_path_sep(pb) && is_path_sep(eb) {
-            while pi < pl && is_path_sep(path.byte(pi)) { pi = pi + 1 }
-            while ei < el && is_path_sep(excluded.byte(ei)) { ei = ei + 1 }
-        } else if file_byte_eq(pb, eb, ci) {
-            pi = pi + 1
-            ei = ei + 1
+    file_path_match_depth_in(path, excluded, "", ci) > 0
+}
+
+/// Normalize an explicit index folder path: drop control whitespace, trim spaces, normalize
+/// separators (preserving leading `\\` for UNC paths), and strip trailing slashes except roots.
+priv fn normalize_index_folder_path(raw: str) -> str {
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() == 0 { return "" }
+    let unc = trimmed.len() >= 2 && trimmed.byte(0) == '\\' && trimmed.byte(1) == '\\'
+    let buf = std.bytes.Bytes.with_capacity(trimmed.len())
+    let sep: u8 = if unc { '\\' } else { '/' }
+    let i: u64 = 0
+    let prev_sep = false
+    if unc {
+        buf.push_byte('\\')
+        buf.push_byte('\\')
+        i = 2
+        prev_sep = true
+    }
+    while i < trimmed.len() {
+        let b = trimmed.byte(i)
+        i = i + 1
+        if b == '\t' || b == '\r' || b == '\n' || b == 0 { continue }
+        if b == '/' || b == '\\' {
+            if !prev_sep { buf.push_byte(sep) }
+            prev_sep = true
         } else {
-            return false
+            buf.push_byte(b)
+            prev_sep = false
         }
     }
-    if pi == pl { return true }
-    if is_path_sep(excluded.byte(el - 1)) { return true }
-    is_path_sep(path.byte(pi))
+    let s = std.text.trim(bytes_into_str(buf)).clone()
+    if s.len() == 0 { return "" }
+    let end = s.len()
+    while end > 1 && is_path_sep(s.byte(end - 1)) {
+        if end == 3 && is_win_drive_prefix(s) { break () }
+        if unc && end == 2 { break () }
+        end = end - 1
+    }
+    if end == s.len() { s } else { s[0..end].clone() }
+}
+
+/// True when `path` is a valid normalized folder path for `FI`/`FE` rules (`~`, `~/...`,
+/// POSIX `/...`, Windows drive `C:/...`, or UNC `\\server\share`).
+@budget(max_heap_allocs: 0)
+priv fn is_valid_index_folder_path(path: str) -> bool {
+    if path.len() == 0 || path.len() > FILE_INDEX_FOLDER_MAX_BYTES { return false }
+    if path == "~" { return true }
+    if path.len() >= 2 && path.byte(0) == '~' && is_path_sep(path.byte(1)) { return true }
+    if path.byte(0) == '/' { return true }
+    if path.len() >= 3 && is_win_drive_prefix(path) && is_path_sep(path.byte(2)) { return true }
+    is_win_unc_path(path)
+}
+
+/// Expand leading `~` / `~/...` in a normalized folder path against `home`.
+priv fn expand_index_folder_path(folder: str, home: str) -> str {
+    if folder.len() == 0 { return "" }
+    if folder == "~" {
+        return if home.len() > 0 { trim_trailing_slash(home) } else { "" }
+    }
+    if folder.len() >= 2 && folder.byte(0) == '~' && is_path_sep(folder.byte(1)) {
+        if home.len() == 0 { return "" }
+        let base = trim_trailing_slash(home)
+        return "$base${folder[1..folder.len()]}"
+    }
+    folder.clone()
 }
 
 /// Normalize a user-supplied file ignore glob: drop control whitespace (`\t`, `\r`, `\n`, `\0`),
@@ -322,11 +451,49 @@ priv fn file_glob_excludes_subtree(pattern: str, path: str, ci: bool) -> bool {
     covers_subtree && file_glob_matches(pattern, path, true, ci)
 }
 
-/// True when `path` is hidden directly, lives inside a hidden folder, or matches a file ignore glob.
+/// Most-specific-path-wins check across `hidden_paths` + `excluded_folders` vs `included_folders`.
+/// On an exact tie (same path excluded and included), exclusion wins.
 @budget(max_heap_allocs: 0)
-priv fn file_is_excluded(hidden_paths: Vec<str>, patterns: Vec<str>, path: str, is_dir: bool, ci: bool) -> bool {
+priv fn file_folder_rules_exclude(
+    hidden_paths: Vec<str>,
+    excluded_folders: Vec<str>,
+    included_folders: Vec<str>,
+    path: str,
+    home: str,
+    ci: bool,
+) -> bool {
+    let best_ex: u64 = 0
     for ex in hidden_paths {
-        if file_path_matches_excluded(path, ex, ci) { return true }
+        let d = file_path_match_depth_in(path, ex, home, ci)
+        if d > best_ex { best_ex = d }
+    }
+    for ex in excluded_folders {
+        let d = file_path_match_depth_in(path, ex, home, ci)
+        if d > best_ex { best_ex = d }
+    }
+    if best_ex == 0 { return false }
+    let best_in: u64 = 0
+    for inc in included_folders {
+        let d = file_path_match_depth_in(path, inc, home, ci)
+        if d > best_in { best_in = d }
+    }
+    best_ex >= best_in
+}
+
+/// True when `path` is excluded by folder rules or matches a file ignore glob.
+@budget(max_heap_allocs: 0)
+priv fn file_is_excluded_with_rules(
+    hidden_paths: Vec<str>,
+    excluded_folders: Vec<str>,
+    included_folders: Vec<str>,
+    patterns: Vec<str>,
+    path: str,
+    is_dir: bool,
+    home: str,
+    ci: bool,
+) -> bool {
+    if file_folder_rules_exclude(hidden_paths, excluded_folders, included_folders, path, home, ci) {
+        return true
     }
     for pat in patterns {
         if file_glob_matches(pat, path, is_dir, ci) { return true }
@@ -334,18 +501,27 @@ priv fn file_is_excluded(hidden_paths: Vec<str>, patterns: Vec<str>, path: str, 
     false
 }
 
-/// True when a file or folder `path` is excluded by `X` (`file:`) rows or `FG` ignore globs.
+/// Same as `OverrideStore.is_file_excluded`, expanding `~/` folder rules against `home`.
 @budget(max_heap_allocs: 0)
-pub fn OverrideStore.is_file_excluded(o: OverrideStore, path: str, is_dir: bool, platform: Platform) -> bool {
-    file_is_excluded(o.hidden_file_paths, o.file_ignore_patterns, path, is_dir, file_ignore_ci(platform))
+pub fn OverrideStore.is_file_excluded_in(o: OverrideStore, path: str, is_dir: bool, platform: Platform, home: str) -> bool {
+    file_is_excluded_with_rules(
+        o.hidden_file_paths,
+        o.index_exclude_folders,
+        o.index_include_folders,
+        o.file_ignore_patterns,
+        path,
+        is_dir,
+        home,
+        file_ignore_ci(platform),
+    )
 }
 
-/// Like `OverrideStore.is_hidden`, applying recursive folder exclusion and file ignore globs to `file:` keys.
+/// Same as `OverrideStore.is_key_hidden_on`, expanding `~/` folder rules against `home`.
 @budget(max_heap_allocs: 0)
-pub fn OverrideStore.is_key_hidden_on(o: OverrideStore, key: str, platform: Platform) -> bool {
+pub fn OverrideStore.is_key_hidden_in(o: OverrideStore, key: str, platform: Platform, home: str) -> bool {
     if OverrideStore.is_hidden(o, key) { return true }
     if std.text.starts_with(key, "file:") {
-        return OverrideStore.is_file_excluded(o, key[5..key.len()], false, platform)
+        return OverrideStore.is_file_excluded_in(o, key[5..key.len()], false, platform, home)
     }
     false
 }
@@ -371,6 +547,48 @@ pub fn OverrideStore.unignore_file_pattern(mut o: OverrideStore, raw: str) -> bo
     o.file_ignore_patterns.len() < before
 }
 
+/// Add an explicitly included indexing folder (`FI\t` row): absolute or `~/...`, unique, max 64.
+pub fn OverrideStore.include_index_folder(mut o: OverrideStore, raw: str) -> bool {
+    let s = normalize_index_folder_path(raw)
+    if !is_valid_index_folder_path(s) || o.index_include_folders.len() >= FILE_INDEX_FOLDERS_MAX {
+        return false
+    }
+    for existing in o.index_include_folders {
+        if existing == s { return false }
+    }
+    o.index_include_folders.push(s)
+    true
+}
+
+/// Drop one explicitly included indexing folder; false when it was not listed.
+pub fn OverrideStore.uninclude_index_folder(mut o: OverrideStore, raw: str) -> bool {
+    let target = normalize_index_folder_path(raw)
+    let before = o.index_include_folders.len()
+    o.index_include_folders.retain(|s: str| -> bool { s != target })
+    o.index_include_folders.len() < before
+}
+
+/// Add an explicitly excluded indexing folder (`FE\t` row): absolute or `~/...`, unique, max 64.
+pub fn OverrideStore.exclude_index_folder(mut o: OverrideStore, raw: str) -> bool {
+    let s = normalize_index_folder_path(raw)
+    if !is_valid_index_folder_path(s) || o.index_exclude_folders.len() >= FILE_INDEX_FOLDERS_MAX {
+        return false
+    }
+    for existing in o.index_exclude_folders {
+        if existing == s { return false }
+    }
+    o.index_exclude_folders.push(s)
+    true
+}
+
+/// Drop one explicitly excluded indexing folder; false when it was not listed.
+pub fn OverrideStore.unexclude_index_folder(mut o: OverrideStore, raw: str) -> bool {
+    let target = normalize_index_folder_path(raw)
+    let before = o.index_exclude_folders.len()
+    o.index_exclude_folders.retain(|s: str| -> bool { s != target })
+    o.index_exclude_folders.len() < before
+}
+
 /// Rebuild the cached `file:` subset of `o.hidden` (used after key migration).
 priv fn ov_rebuild_hidden_file_paths(mut o: OverrideStore) {
     let next: Vec<str> = []
@@ -384,15 +602,18 @@ priv fn ov_rebuild_hidden_file_paths(mut o: OverrideStore) {
 
 /// Drop currently cached Root file rows that are now excluded by `st.overrides`.
 priv fn app_prune_excluded_file_rows(mut st: LauncherState) {
-    if st.overrides.hidden_file_paths.len() == 0 && st.overrides.file_ignore_patterns.len() == 0 { return () }
+    if st.overrides.hidden_file_paths.len() == 0 && st.overrides.index_exclude_folders.len() == 0 && st.overrides.file_ignore_patterns.len() == 0 { return () }
     let ci = file_ignore_ci(st.platform)
     let hidden_paths = st.overrides.hidden_file_paths.clone()
+    let excluded_folders = st.overrides.index_exclude_folders.clone()
+    let included_folders = st.overrides.index_include_folders.clone()
     let patterns = st.overrides.file_ignore_patterns.clone()
+    let home = st_user_home(st)
     st.rows.retain(|r: DisplayRow| -> bool {
         if !(r.kind is DisplayRowKind.Entry) { return true }
         let path = if std.text.starts_with(r.uri_key, "file:") { r.uri_key[5..r.uri_key.len()] } else { r.copy_text }
         if path.len() == 0 { return true }
         let is_dir = r.kind_label == "Folder"
-        !file_is_excluded(hidden_paths, patterns, path, is_dir, ci)
+        !file_is_excluded_with_rules(hidden_paths, excluded_folders, included_folders, patterns, path, is_dir, home, ci)
     })
 }

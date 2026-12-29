@@ -76,16 +76,16 @@ priv fn run_explain(home: str, custom_roots: Vec<str>, query: str) -> u8 needs {
     let platform = Platform.detect()
     let cat = host_scan_apps_catalog(home)
     let win_env = if platform.is_windows() { WinEnv.from_env() } else { WinEnv {} }
-    let idx = index_files_soa_with_env(home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env)
+    let overrides = load_override_store(home)
+    let idx = index_files_soa_filtered(home, custom_roots, INDEX_MAX_DEPTH, INDEX_MAX_ENTRIES, win_env, FileIgnoreFilter.from_overrides_for(overrides, platform, home))
     let cmds = builtin_commands_for(platform)
     let emojis = builtin_emojis()
     let qls = merge_quicklinks_tsv(load_quicklinks_tsv_raw(home))
     let usage = load_usage_store(home)
-    let overrides = load_override_store(home)
     let now_s = now_epoch_s()
     let tz = host_tz_offset_s()
     let direct_path: Option<DirectPathHit> = if platform.is_windows() { win_resolve_direct_path(query, home, true, true, win_env) } else { .None }
-    let ctx = RootQueryContext { now_s, tz_offset_s: tz, platform, limit: 12, panes: settings_panes_for(platform), direct_path }
+    let ctx = RootQueryContext { now_s, tz_offset_s: tz, platform, home: home.clone(), limit: 12, panes: settings_panes_for(platform), direct_path }
 
     let t0 = std.perf.now_ns()
     let rows = build_root_rows(cat, idx, cmds, emojis, qls, [], [], [], usage, overrides, query, SearchScope.Root, ctx)

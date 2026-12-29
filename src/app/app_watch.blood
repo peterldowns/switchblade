@@ -24,15 +24,27 @@ priv fn watch_restore_root_selection(rows: Vec<DisplayRow>, prev_sel: u64, keep_
     (clamped, actions_open)
 }
 
+priv fn app_watch_roots(st: LauncherState) -> Vec<str> {
+    let user_home = st_user_home(st)
+    let filter = FileIgnoreFilter.from_overrides_for(st.overrides, st.platform, user_home)
+    idx_effective_watch_roots(user_home, st.rt.custom_roots, filter)
+}
+
 priv fn app_watch_start(mut st: LauncherState, host: HostHandle) needs { Apps } {
     if st.rt.synthetic_catalog || st.rt.watching { return () }
-    st.rt.watching = host_watch_start_for(host, st.home, st_user_home(st), st.rt.custom_roots)
+    st.rt.watching = host_watch_start_for(host, st.home, st_user_home(st), app_watch_roots(st))
 }
 
 priv fn app_watch_stop(mut st: LauncherState, host: HostHandle) needs { Apps } {
     if !st.rt.watching { return () }
     host_watch_stop(host)
     st.rt.watching = false
+}
+
+priv fn app_watch_restart(mut st: LauncherState, host: HostHandle) needs { Apps } {
+    if !st.rt.watching { return () }
+    app_watch_stop(mut st, host)
+    app_watch_start(mut st, host)
 }
 
 /// Rebuild Root rows after a live watch mutation without resetting query text or cursor.
@@ -124,7 +136,8 @@ priv fn app_on_files_changed(mut st: LauncherState, mut vs: LauncherViewState, h
 priv fn app_apply_file_changes(mut st: LauncherState, raw: str) -> bool needs { std.sys.Fs } {
     if raw.len() == 0 { return false }
     let home = st_user_home(st)
-    let (changed, full) = SearchIndex.apply_delta_tsv(mut st.idx, raw, home, st.rt.custom_roots, INDEX_MAX_DEPTH)
+    let filter = FileIgnoreFilter.from_overrides_for(st.overrides, st.platform, home)
+    let (changed, full) = SearchIndex.apply_delta_tsv_filtered(mut st.idx, raw, home, st.rt.custom_roots, INDEX_MAX_DEPTH, filter)
     if full { st.rt.idx_stale = true }
     changed
 }
@@ -148,7 +161,7 @@ priv fn app_run_file_scan(host: HostHandle, mut st: LauncherState, mut vs: Launc
     let roots = st.rt.custom_roots.clone()
     if st.platform.is_windows() && st.is_live() { st.rt.win_env = WinEnv.from_env() }
     let win_env = st.rt.win_env.clone()
-    let file_filter = FileIgnoreFilter.from_overrides(st.overrides, st.platform)
+    let file_filter = FileIgnoreFilter.from_overrides_for(st.overrides, st.platform, home)
     let started = std.sys.Clock.now()
     st.rt.idx_stale = false
     st.rt.idx_scanning = true

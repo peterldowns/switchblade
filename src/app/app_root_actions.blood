@@ -570,19 +570,20 @@ priv fn app_build_root_query_ctx(
 ) -> RootQueryContext needs { Lookup, std.sys.Clock } {
     let tz_offset_s = st.rt.tz_offset_s
     let platform = st.platform
+    let home = st_user_home(st)
     if scope is SearchScope.Files {
-        return RootQueryContext { now_s, tz_offset_s, platform, limit }
+        return RootQueryContext { now_s, tz_offset_s, platform, home, limit }
     }
     let q_trim = std.text.trim(query)
     if q_trim.len() == 0 {
         let selection = app_script_selection(st)
-        return RootQueryContext { now_s, tz_offset_s, platform, limit, context_sel: selection }
+        return RootQueryContext { now_s, tz_offset_s, platform, home, limit, context_sel: selection }
     }
     let port_only = parse_port_query(query) is .Some
     let colon_port = port_only || (parse_any_colon_port(query) is .Some)
     let emoji_sc = !port_only && is_emoji_shortcode_query(query)
     if colon_port || emoji_sc {
-        return RootQueryContext { now_s, tz_offset_s, platform, limit }
+        return RootQueryContext { now_s, tz_offset_s, platform, home, limit }
     }
     let (dict_entry, dict_loading) = match dict_parse_root_trigger(query) {
         .None => (DictEntry {}, false)
@@ -627,6 +628,7 @@ priv fn app_build_root_query_ctx(
         tz_offset_s,
         dt_target_tz_offset_s: dt_query_target_offset_s(query, now_s, tz_offset_s),
         platform,
+        home,
         limit,
         dict_entry,
         dict_loading,

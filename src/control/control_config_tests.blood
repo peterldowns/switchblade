@@ -202,6 +202,8 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignored_apps", "\"com.example.One, com.example.Two\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignored_patterns", "[\"Bearer *\",\"tok_*\"]")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.file_ignore_patterns", "[\"*.ts\",\"build\\\\*\"]")))
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.index_include_folders", "[\"~/Pictures/\",\"/Volumes/Work\"]")))
+            assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.index_exclude_folders", "[\"~/OrbStack/\",\"/Volumes/Backup\"]")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.fallbacks", "\"ai, g\"")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("extensions.disabled", "[\"ext:demo\",\"ext:demo/cmd\"]")))
             assert ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("opencode.ai_model", "\"vendor/example#fast\"")))
@@ -223,6 +225,8 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert loaded.ignored_apps_custom && loaded.clip_ignore == ["com.example.one", "com.example.two"]
             assert loaded.ignored_patterns == ["Bearer *", "tok_*"]
             assert loaded.file_ignore_patterns == ["*.ts", "build/*"]
+            assert loaded.index_include_folders == ["~/Pictures", "/Volumes/Work"]
+            assert loaded.index_exclude_folders == ["~/OrbStack", "/Volumes/Backup"]
             assert OverrideStore.fallback_keys(loaded) == [fallback_ask_ai_key(), "ql:g"]
             assert loaded.ext_off == ["ext:demo", "ext:demo/cmd"]
             assert loaded.ai_model == "vendor/example#fast"
@@ -247,6 +251,8 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("extensions.disabled", "\"demo\"")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("clipboard.ignored_apps", "\"[bad\"")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.file_ignore_patterns", "[\"/\"]")))
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.index_include_folders", "[\"relative/dir\"]")))
+            assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.index_exclude_folders", "[\"Downloads\"]")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, cfg_test_set_req("search.fallbacks", "\"cmd:unknown\"")))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"config.reset\"}"))
             assert !ctl_response_is_ok(ctl_dispatch_offline(home, "{\"op\":\"config.reset\",\"key\":\"appearance\",\"all\":true}"))
@@ -265,6 +271,7 @@ test "offline ctl config round-trips, validates strictly, locks, preserves user 
             assert after.ignore_secrets && after.files_in_search && after.window_gaps_pt == 0
             assert !after.hyperkey.enabled && after.hyperkey.quick == HyperkeyQuick.Nothing
             assert !after.ignored_apps_custom && after.ignored_patterns.len() == 0 && after.file_ignore_patterns.len() == 0
+            assert after.index_include_folders.len() == 0 && after.index_exclude_folders.len() == 0
             assert after.ext_off.len() == 0 && after.ai_model == "" && after.opencode_url == ""
             assert OverrideStore.is_pinned(after, "cmd:clipboard")
             assert OverrideStore.get_alias(after, "cmd:clipboard") == "cb"
@@ -334,11 +341,39 @@ test "live ctl config applies side effects immediately in demo mode without touc
 
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("ui_scale", "\"large\""), 110))
         assert st.overrides.ui_scale == "large"
+        // Live search.index_include_folders and search.index_exclude_folders side effects:
+        // mark idx_stale, prune excluded Root rows, refresh open Settings pages, and reset cleanly.
+        st.rt.user_home = "/Users/demo"
+        st.rows = [
+            DisplayRow { kind: DisplayRowKind.Entry, title: "vm.img", subtitle: "", kind_label: "File", copy_text: "/Users/demo/OrbStack/vm.img", uri_key: "file:/Users/demo/OrbStack/vm.img" },
+            DisplayRow { kind: DisplayRowKind.Entry, title: "notes.txt", subtitle: "", kind_label: "File", copy_text: "/Users/demo/Documents/notes.txt", uri_key: "file:/Users/demo/Documents/notes.txt" },
+        ]
+        app_open_file_include_folders_page(mut st)
+        st.rt.idx_stale = false
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.index_include_folders", "[\"~/Pictures/\",\"/Volumes/Work\"]"), 112))
+        assert st.overrides.index_include_folders == ["~/Pictures", "/Volumes/Work"] && st.rt.idx_stale
+        assert st.panel.settings.page is SettingsPage.FileIncludeFolders { items, .. } && items == ["~/Pictures", "/Volumes/Work"]
+
+        app_open_file_exclude_folders_page(mut st)
+        st.rt.idx_stale = false
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.index_exclude_folders", "[\"~/OrbStack/\"]"), 114))
+        assert st.overrides.index_exclude_folders == ["~/OrbStack"] && st.rt.idx_stale
+        assert st.rows.len() == 1 && st.rows[0].title == "notes.txt"
+        assert st.panel.settings.page is SettingsPage.FileExcludeFolders { items, .. } && items == ["~/OrbStack"]
+
+        assert !ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, cfg_test_set_req("search.index_include_folders", "[\"relative/dir\"]"), 116))
+        assert st.overrides.index_include_folders == ["~/Pictures", "/Volumes/Work"]
+
+        assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { key: "search.index_exclude_folders" }), 118))
+        assert st.overrides.index_exclude_folders.len() == 0
+        assert st.panel.settings.page is SettingsPage.FileExcludeFolders { items, .. } && items.len() == 0
+
 
         assert ctl_response_is_ok(ctl_dispatch_live(mut st, mut vs, host, ctl_req_json("config.reset", CtlConfigResetArgs { all: true }), 120))
         assert st.overrides.appearance == AppearanceMode.System && st.panel.glass_slots.theme == Theme.Dark
         assert st.panel.glass.preset == GlassPreset.Dusk
         assert st.clipboard.recording && st.rt.updater.automatic && st.overrides.ui_scale == "default"
+        assert st.overrides.index_include_folders.len() == 0 && st.overrides.index_exclude_folders.len() == 0
     }
 }
 

@@ -112,6 +112,10 @@ priv fn settings_ignored_label(n: u64) -> str {
 priv fn settings_ignored_patterns_label(n: u64) -> str {
     if n == 0 { "None" } else if n == 1 { "1 pattern" } else { "$n patterns" }
 }
+/// How many folders an indexing include/exclude list holds, for the Settings row.
+priv fn settings_index_folders_label(n: u64) -> str {
+    if n == 0 { "None" } else if n == 1 { "1 folder" } else { "$n folders" }
+}
 
 /// Glass theme chips: 16 pt discs 8 pt apart, aligned with the accent swatches. Each is a theme's
 /// background tint wearing its own rim; the active one wears the accent row's ring.
@@ -209,6 +213,8 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
         SettingRow.LinkPreviews => view_emit_widget_switch(mut vs, cy, s.link_previews, clip)
         SettingRow.ClipInSearch => view_emit_widget_switch(mut vs, cy, s.clip_in_search, clip)
         SettingRow.FilesInSearch => view_emit_widget_switch(mut vs, cy, s.files_in_search, clip)
+        SettingRow.FileIncludeFolders => view_emit_settings_drill(mut vs, cy, settings_index_folders_label(s.file_include_folders_n), is_sel, clip)
+        SettingRow.FileExcludeFolders => view_emit_settings_drill(mut vs, cy, settings_index_folders_label(s.file_exclude_folders_n), is_sel, clip)
         SettingRow.FileIgnorePatterns => view_emit_settings_drill(mut vs, cy, settings_ignored_patterns_label(s.file_ignore_patterns_n), is_sel, clip)
         SettingRow.DefaultCurrency => view_emit_settings_drill(mut vs, cy, s.default_currency, is_sel, clip)
         SettingRow.ExtensionsFolder => view_emit_settings_drill(mut vs, cy, view_fit_text(extensions_folder_label(s.platform), 320.0, TYPE_LABEL, 0), is_sel, clip)
@@ -255,7 +261,7 @@ priv fn view_emit_settings_row(mut vs: LauncherViewState, s: SettingsSnapshot, r
 priv fn settings_enter_label(row: SettingRow) -> str {
     match row {
         SettingRow.Appearance | SettingRow.Accent | SettingRow.UiScale | SettingRow.LabsFocusedSearch | SettingRow.Glass | SettingRow.ClipRetention | SettingRow.ClipMaxItems | SettingRow.ClipMaxBytes | SettingRow.ClipEnterAction | SettingRow.LabsExpandMotion | SettingRow.WindowGaps => "Next"
-        SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIgnorePatterns => "Edit"
+        SettingRow.ClipIgnoredApps | SettingRow.ClipIgnoredPatterns | SettingRow.FileIncludeFolders | SettingRow.FileExcludeFolders | SettingRow.FileIgnorePatterns => "Edit"
         SettingRow.OpenCodeUrl => "Edit"
         SettingRow.OpenCodePassword | SettingRow.Hyperkey | SettingRow.Applications | SettingRow.Aliases | SettingRow.FallbackCommands => "Edit"
         SettingRow.DefaultCurrency => "Choose"

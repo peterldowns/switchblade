@@ -505,23 +505,16 @@ test "apply_delta_tsv applies upserts, tombstones, and full-rescan markers" {
         provide { std.os.Libc } { idxt_reset(root) }
         idxt_write_files(["$root/Desktop/one.txt", "$root/Desktop/two.txt"])
         let idx = SearchIndex.from_entries([])
-        let (c1, f1) = SearchIndex.apply_delta_tsv(mut idx, "U	$root/Desktop/one.txt
-", root, [root.clone()], 7)
+        let (c1, f1) = SearchIndex.apply_delta_tsv_filtered(mut idx, "U\t$root/Desktop/one.txt\n", root, [root.clone()], 7, FileIgnoreFilter {})
         assert c1 && !f1
         assert idx.paths.contains("$root/Desktop/one.txt")
-        let (c2, f2) = SearchIndex.apply_delta_tsv(mut idx, "U	$root/Desktop/two.txt
-D	$root/Desktop/one.txt
-", root, [root.clone()], 7)
+        let (c2, f2) = SearchIndex.apply_delta_tsv_filtered(mut idx, "U\t$root/Desktop/two.txt\nD\t$root/Desktop/one.txt\n", root, [root.clone()], 7, FileIgnoreFilter {})
         assert c2 && !f2
         assert !idx.paths.contains("$root/Desktop/one.txt")
         assert idx.paths.contains("$root/Desktop/two.txt")
-        let (c3, f3) = SearchIndex.apply_delta_tsv(mut idx, "F	
-", root, [root.clone()], 7)
+        let (c3, f3) = SearchIndex.apply_delta_tsv_filtered(mut idx, "F\t\n", root, [root.clone()], 7, FileIgnoreFilter {})
         assert !c3 && f3
-        let (c4, f4) = SearchIndex.apply_delta_tsv(mut idx, "D	$root/Desktop/gone.txt
-U	$root/.hidden/x.txt
-U	/elsewhere/y.txt
-", root, [root.clone()], 7)
+        let (c4, f4) = SearchIndex.apply_delta_tsv_filtered(mut idx, "D\t$root/Desktop/gone.txt\nU\t$root/.hidden/x.txt\nU\t/elsewhere/y.txt\n", root, [root.clone()], 7, FileIgnoreFilter {})
         assert !c4 && !f4
     }
 }
@@ -532,14 +525,14 @@ test "apply_delta_tsv strips trailing CR on CRLF upserts, tombstones, and full-r
         provide { std.os.Libc } { idxt_reset(root) }
         idxt_write_files(["$root/Desktop/one.txt", "$root/Desktop/two.txt"])
         let idx = SearchIndex.from_entries([])
-        let (c1, f1) = SearchIndex.apply_delta_tsv(mut idx, "U\t$root/Desktop/one.txt\r\n", root, [root.clone()], 7)
+        let (c1, f1) = SearchIndex.apply_delta_tsv_filtered(mut idx, "U\t$root/Desktop/one.txt\r\n", root, [root.clone()], 7, FileIgnoreFilter {})
         assert c1 && !f1
         assert idx.paths.contains("$root/Desktop/one.txt")
-        let (c2, f2) = SearchIndex.apply_delta_tsv(mut idx, "U\t$root/Desktop/two.txt\r\nD\t$root/Desktop/one.txt\r\n\r\n", root, [root.clone()], 7)
+        let (c2, f2) = SearchIndex.apply_delta_tsv_filtered(mut idx, "U\t$root/Desktop/two.txt\r\nD\t$root/Desktop/one.txt\r\n\r\n", root, [root.clone()], 7, FileIgnoreFilter {})
         assert c2 && !f2
         assert !idx.paths.contains("$root/Desktop/one.txt")
         assert idx.paths.contains("$root/Desktop/two.txt")
-        let (c3, f3) = SearchIndex.apply_delta_tsv(mut idx, "F\r\n", root, [root.clone()], 7)
+        let (c3, f3) = SearchIndex.apply_delta_tsv_filtered(mut idx, "F\r\n", root, [root.clone()], 7, FileIgnoreFilter {})
         assert !c3 && f3
     }
 }

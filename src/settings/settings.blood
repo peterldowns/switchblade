@@ -4,9 +4,9 @@
 namespace switchblade
 
 @derive(Eq, Copy)
-pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
+pub enum SettingRow { LoginItem, MenuBarIcon, DockIcon, MeetingNotifications, SnippetsAutoExpand, DefaultCurrency, WindowGaps, ScreenShare, ImportLauncher, FilesInSearch, FileIncludeFolders, FileExcludeFolders, FileIgnorePatterns, ClipInSearch, LabsHideRowTypes, LabsInlineGhost, Applications, Aliases, FallbackCommands, Appearance, Glass, Accent, UiScale, LabsFocusedSearch, Widgets, AppIcon, SummonHotkey, CmdTabSwitcher, Hyperkey, HotkeyToggleVisibility, ClipboardHistory, ClipEnterAction, LinkPreviews, ClipRetention, ClipMaxItems, ClipMaxBytes, ClipIgnoredApps, ClipIgnoredPatterns, ClipIgnoreSecrets, ExtensionsFolder, AiCommandsModel, OpenCodeUrl, OpenCodePassword, OpenCodeCliHint, Accessibility, Camera, Calendar, Contacts, AutoUpdates, CheckUpdates, SendFeedback, LabsExpandMotion, GlassKnobs, LabsGifMode }
 
-priv const SETTING_ROW_COUNT: u64 = 52
+priv const SETTING_ROW_COUNT: u64 = 54
 
 pub struct SettingMeta {
     pub row: SettingRow
@@ -56,6 +56,8 @@ pub fn SettingRow.meta(r: SettingRow) -> SettingMeta {
         .LinkPreviews => SettingMeta { row: SettingRow.LinkPreviews, support: PlatformSupport.All, slug: "link_previews", title: "Link Previews", symbol: "link", section: SettingsSection.Clipboard, keywords: "clipboard link preview previews url rich card metadata github fetch unfurl", linux_keywords: "", cycles: false }
         .ClipInSearch => SettingMeta { row: SettingRow.ClipInSearch, support: PlatformSupport.All, slug: "clip_in_search", title: "Show Clipboard Items in Search", symbol: "magnifyingglass", section: SettingsSection.Search, keywords: "clipboard history clips root search results command palette", linux_keywords: "", cycles: false }
         .FilesInSearch => SettingMeta { row: SettingRow.FilesInSearch, support: PlatformSupport.All, slug: "files_in_search", title: "Show Files in Search", symbol: "doc.text", section: SettingsSection.Search, keywords: "files folders documents root search results hide", linux_keywords: "", cycles: false }
+        .FileIncludeFolders => SettingMeta { row: SettingRow.FileIncludeFolders, support: PlatformSupport.All, slug: "file_include_folders", title: "Included Folders", symbol: "folder.badge.plus", section: SettingsSection.Search, keywords: "files file folders include included indexed indexing add roots scope directories path search", linux_keywords: "", cycles: false }
+        .FileExcludeFolders => SettingMeta { row: SettingRow.FileExcludeFolders, support: PlatformSupport.All, slug: "file_exclude_folders", title: "Excluded Folders", symbol: "folder.badge.minus", section: SettingsSection.Search, keywords: "files file folders exclude excluded ignore indexing skip directories path search", linux_keywords: "", cycles: false }
         .FileIgnorePatterns => SettingMeta { row: SettingRow.FileIgnorePatterns, support: PlatformSupport.All, slug: "file_ignore_patterns", title: "File Ignore Patterns", symbol: "text.badge.xmark", section: SettingsSection.Search, keywords: "files file folders ignore pattern patterns glob globs wildcard exclude skip extension extensions gitignore search filter", linux_keywords: "", cycles: false }
         .DefaultCurrency => SettingMeta { row: SettingRow.DefaultCurrency, support: PlatformSupport.All, slug: "default_currency", title: "Default Currency", symbol: "dollarsign.circle", section: SettingsSection.General, keywords: "calculator convert conversion exchange rate money target usd eur idr rupiah brl real general", linux_keywords: "", cycles: false }
         .ExtensionsFolder => SettingMeta { row: SettingRow.ExtensionsFolder, support: PlatformSupport.All, slug: "extensions_folder", title: "Extensions Folder", symbol: "folder.badge.plus", section: SettingsSection.Extensions, keywords: "extensions extension packs pack plugins user manifest toml folder add install enable disable", linux_keywords: "", cycles: false }
@@ -82,17 +84,18 @@ pub fn SettingRow.from_ix(i: u64) -> SettingRow {
     match i {
         0 => .LoginItem, 1 => .MenuBarIcon, 2 => .DockIcon, 3 => .MeetingNotifications
         4 => .SnippetsAutoExpand, 5 => .DefaultCurrency, 6 => .WindowGaps, 7 => .ScreenShare
-        8 => .ImportLauncher, 9 => .FilesInSearch, 10 => .FileIgnorePatterns, 11 => .ClipInSearch
-        12 => .LabsHideRowTypes, 13 => .LabsInlineGhost, 14 => .Applications, 15 => .Aliases
-        16 => .FallbackCommands, 17 => .Appearance, 18 => .Glass, 19 => .Accent
-        20 => .UiScale, 21 => .LabsFocusedSearch, 22 => .Widgets, 23 => .AppIcon
-        24 => .SummonHotkey, 25 => .CmdTabSwitcher, 26 => .Hyperkey, 27 => .HotkeyToggleVisibility
-        28 => .ClipboardHistory, 29 => .ClipEnterAction, 30 => .LinkPreviews, 31 => .ClipRetention
-        32 => .ClipMaxItems, 33 => .ClipMaxBytes, 34 => .ClipIgnoredApps, 35 => .ClipIgnoredPatterns
-        36 => .ClipIgnoreSecrets, 37 => .ExtensionsFolder, 38 => .AiCommandsModel, 39 => .OpenCodeUrl
-        40 => .OpenCodePassword, 41 => .OpenCodeCliHint, 42 => .Accessibility, 43 => .Camera
-        44 => .Calendar, 45 => .Contacts, 46 => .AutoUpdates, 47 => .CheckUpdates
-        48 => .SendFeedback, 49 => .LabsExpandMotion, 50 => .GlassKnobs, _ => .LabsGifMode
+        8 => .ImportLauncher, 9 => .FilesInSearch, 10 => .FileIncludeFolders, 11 => .FileExcludeFolders
+        12 => .FileIgnorePatterns, 13 => .ClipInSearch, 14 => .LabsHideRowTypes, 15 => .LabsInlineGhost
+        16 => .Applications, 17 => .Aliases, 18 => .FallbackCommands, 19 => .Appearance
+        20 => .Glass, 21 => .Accent, 22 => .UiScale, 23 => .LabsFocusedSearch
+        24 => .Widgets, 25 => .AppIcon, 26 => .SummonHotkey, 27 => .CmdTabSwitcher
+        28 => .Hyperkey, 29 => .HotkeyToggleVisibility, 30 => .ClipboardHistory, 31 => .ClipEnterAction
+        32 => .LinkPreviews, 33 => .ClipRetention, 34 => .ClipMaxItems, 35 => .ClipMaxBytes
+        36 => .ClipIgnoredApps, 37 => .ClipIgnoredPatterns, 38 => .ClipIgnoreSecrets, 39 => .ExtensionsFolder
+        40 => .AiCommandsModel, 41 => .OpenCodeUrl, 42 => .OpenCodePassword, 43 => .OpenCodeCliHint
+        44 => .Accessibility, 45 => .Camera, 46 => .Calendar, 47 => .Contacts
+        48 => .AutoUpdates, 49 => .CheckUpdates, 50 => .SendFeedback, 51 => .LabsExpandMotion
+        52 => .GlassKnobs, _ => .LabsGifMode
     }
 }
 
@@ -330,6 +333,8 @@ pub struct SettingsSnapshot {
     pub link_previews: bool = true
     pub clip_in_search: bool = true
     pub files_in_search: bool = true
+    pub file_include_folders_n: u64 = 0
+    pub file_exclude_folders_n: u64 = 0
     pub file_ignore_patterns_n: u64 = 0
     pub default_currency: str = DEFAULT_CURRENCY
     pub opencode_url: str = ""
@@ -421,6 +426,8 @@ priv fn settings_snapshot(st: LauncherState) -> SettingsSnapshot {
         link_previews: st.overrides.link_previews,
         clip_in_search: st.overrides.clip_in_search,
         files_in_search: st.overrides.files_in_search,
+        file_include_folders_n: st.overrides.index_include_folders.len(),
+        file_exclude_folders_n: st.overrides.index_exclude_folders.len(),
         file_ignore_patterns_n: st.overrides.file_ignore_patterns.len(),
         default_currency: st.overrides.default_currency.clone(),
         opencode_url: st.overrides.opencode_url.clone(),
@@ -713,6 +720,8 @@ priv fn app_settings_activate(mut st: LauncherState, mut vs: LauncherViewState, 
         SettingRow.LinkPreviews => app_toggle_link_previews(mut st, host, now_ns)
         SettingRow.ClipInSearch => app_toggle_clip_in_search(mut st, host, now_ns)
         SettingRow.FilesInSearch => app_toggle_files_in_search(mut st, host, now_ns)
+        SettingRow.FileIncludeFolders => app_open_file_include_folders_page(mut st)
+        SettingRow.FileExcludeFolders => app_open_file_exclude_folders_page(mut st)
         SettingRow.FileIgnorePatterns => app_open_file_ignore_patterns_page(mut st)
         SettingRow.DefaultCurrency => app_open_currency_page(mut st)
         SettingRow.ExtensionsFolder => app_open_extensions_folder(mut st, host, now_ns)
